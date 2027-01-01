@@ -1,3 +1,7 @@
 __pycache__/
 push.log
 config.yaml
+study-cache/
+study-results/
+.env
+*.eml

@@ -40,6 +40,12 @@ jobs:
           VIX_PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           # 想改阈值就在 Settings → Variables 里加一个 VIX_ALERT_ABOVE=25,不用改代码
           VIX_ALERT_ABOVE: ${{ vars.VIX_ALERT_ABOVE }}
+          VIX_TIMING_ENABLED: ${{ vars.VIX_TIMING_ENABLED }}
+          VIX_COPY_HOST: ${{ secrets.VIX_COPY_HOST }}
+          VIX_COPY_PORT: ${{ secrets.VIX_COPY_PORT }}
+          VIX_COPY_USER: ${{ secrets.VIX_COPY_USER }}
+          VIX_COPY_PASS: ${{ secrets.VIX_COPY_PASS }}
+          VIX_COPY_TO: ${{ secrets.VIX_COPY_TO }}
         run: |
           if [ "${{ inputs.test_push }}" = "true" ]; then
             python main.py test --force

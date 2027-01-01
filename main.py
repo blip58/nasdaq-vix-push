@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 
 import analyzer
+import close_signal
 import fetcher
 import notifier
 
@@ -50,6 +51,7 @@ ENV_SECRETS = {
 _ENABLE_TRIGGERS = {"sendkey", "token", "webhook", "bot_token", "device_key", "password"}
 
 DEFAULT_CONFIG = {
+    "timing_enabled": False,
     # 告警:只有 VIX 大于 above 才推送
     "alert": {
         "symbol": "^VIX",      # 触发告警的标的
@@ -111,6 +113,8 @@ def apply_env(cfg):
             cfg["alert"]["above"] = float(above)
         except ValueError:
             log.warning("VIX_ALERT_ABOVE 不是数字,已忽略: %s", above)
+    if os.environ.get("VIX_TIMING_ENABLED"):
+        cfg["timing_enabled"] = os.environ["VIX_TIMING_ENABLED"].lower() in {"1","yes","true"}
     return cfg
 
 
@@ -151,11 +155,47 @@ def deliver(cfg, title, md, text, dry=False):
         print("=" * 46 + "\n")
         if not dry and not channels:
             log.warning("没有启用任何推送渠道,请在 config.yaml 的 push 段配置(可先复制 config.example.yaml)")
-        return
+        return dry
     results = notifier.send_all(cfg["push"], title, md, text)
     failed = [name for name, ok, _ in results if not ok]
     if failed:
         log.warning("部分渠道推送失败: %s", ", ".join(failed))
+    return any(ok for _, ok, _ in results)
+
+
+def deliver_report(cfg, title, md, text, dry=False):
+    """Only copy production market reports, after at least one primary delivery."""
+    sent = deliver(cfg, title, md, text, dry)
+    if sent and not dry:
+        notifier.report_copy(title, text)
+    return sent
+
+
+def check_timing(cfg, state, now, dry):
+    """Optional close-only strategy. Never block or change the threshold monitor."""
+    if not cfg.get("timing_enabled") or not 7 <= now.hour < 21:
+        return False
+    day = close_signal.completed_day(now)
+    prev = state.get("timing", {})
+    if day.weekday() >= 5 or prev.get("day", "") >= str(day):
+        return False
+    try:
+        bars = close_signal.read_bars(day)
+        if bars[-1].day != day:
+            log.info("休市或收盘数据尚未更新，跳过择时提醒")
+            return False
+        reading, mode, left = close_signal.decide(bars)
+        changed = prev.get("mode") != mode or left == 5 or (
+            prev.get("remaining", 0) > 0 and left == 0)
+        if changed:
+            title, message = close_signal.describe(bars)
+            if not deliver_report(cfg, title, message, message, dry):
+                return False
+        state["timing"] = {"day": str(reading.day), "mode": mode, "remaining": left}
+        return changed
+    except Exception as exc:
+        log.warning("择时数据未通过检查，保留原状态，等待重试 (%s)", type(exc).__name__)
+        return False
 
 
 def check_once(cfg, dry=False):
@@ -169,24 +209,26 @@ def check_once(cfg, dry=False):
     missing = [s for s in symbols if s not in quotes]
     if missing:
         log.warning("未取到行情: %s", ", ".join(missing))
-    if not quotes:
+    if cfg["alert"]["symbol"] not in quotes:
         # 连续取不到数据时主动报一次警:避免"你以为它在盯着,其实早就坏了"
         streak = int(state.get("fetch_fail_streak") or 0) + 1
         state["fetch_fail_streak"] = streak
-        log.error("所有数据源均失败(连续 %d 次),本轮跳过", streak)
+        log.error("告警标的无行情(连续 %d 次)，跳过盘中判定", streak)
         if streak >= 3 and not state.get("fetch_warned"):
             minutes = streak * int(cfg["monitor"]["check_interval_min"])
             title = "⚠️ VIX 监控异常:连续取不到行情数据"
             md = "\n".join([
-                f"连续 **{streak}** 次(约 {minutes} 分钟)没取到任何行情,",
+                f"连续 **{streak}** 次(约 {minutes} 分钟)没取到告警标的行情,",
                 "这段时间不会有告警,可能是数据源或网络问题,建议看一下仓库的 Actions 日志。",
                 "",
                 f"🕐 {now.strftime('%Y-%m-%d %H:%M')} 北京时间",
             ])
             deliver(cfg, title, md, analyzer.plain(md), dry)
             state["fetch_warned"] = True
-        save_state(state)
-        return False
+        pushed = check_timing(cfg, state, now, dry)
+        if not dry:
+            save_state(state)
+        return pushed
 
     # 恢复正常,清掉连续失败计数
     state["fetch_fail_streak"] = 0
@@ -213,18 +255,18 @@ def check_once(cfg, dry=False):
             if first_time or repeat:
                 log.info("VIX %.2f > %.0f,触发告警推送", vix["price"], threshold)
                 title, md, text = analyzer.build_alert(vix, threshold, quotes, cfg, now)
-                deliver(cfg, title, md, text, dry)
+                deliver_report(cfg, title, md, text, dry)
                 alert_state["count"] = int(alert_state.get("count") or 0) + 1
+                alert_state["last_date"] = today
                 pushed = True
             else:
                 log.info("VIX %.2f 持续高于 %.0f,今日已提醒过,跳过", vix["price"], threshold)
             alert_state["was_above"] = True
-            alert_state["last_date"] = today
         else:
             if alert_state.get("was_above") and cfg["alert"].get("notify_recover"):
                 log.info("VIX %.2f 已回落至 %.0f 以下,发送恢复通知", vix["price"], threshold)
                 title, md, text = analyzer.build_recover(vix, threshold, quotes, cfg, now)
-                deliver(cfg, title, md, text, dry)
+                deliver_report(cfg, title, md, text, dry)
                 pushed = True
             alert_state["was_above"] = False
 
@@ -235,7 +277,7 @@ def check_once(cfg, dry=False):
         due = any(t <= hm for t in dr.get("times", []))
         if due and state.get("last_report_date") != today:
             title, md, text = analyzer.build_report(quotes, cfg, now)
-            deliver(cfg, title, md, text, dry)
+            deliver_report(cfg, title, md, text, dry)
             state["last_report_date"] = today
             log.info("已发送每日行情播报")
 
@@ -243,7 +285,9 @@ def check_once(cfg, dry=False):
     # 无仓库活动而自动停掉定时任务(该值每天只变一次,不会把提交历史刷爆)
     state["last_run_date"] = today
 
-    save_state(state)
+    pushed = check_timing(cfg, state, now, dry) or pushed
+    if not dry:
+        save_state(state)
     return pushed
 
 

@@ -6,7 +6,9 @@ import base64
 import hashlib
 import hmac
 import logging
+import os
 import smtplib
+import ssl
 from email.header import Header
 from email.mime.text import MIMEText
 from urllib.parse import quote_plus
@@ -111,13 +113,36 @@ def _send_email(cfg, title, md, text):
 
     port = int(cfg.get("smtp_port") or 465)
     if port == 465:
-        smtp = smtplib.SMTP_SSL(cfg["smtp_host"], port, timeout=TIMEOUT)
+        smtp = smtplib.SMTP_SSL(cfg["smtp_host"], port, timeout=TIMEOUT,
+                                context=ssl.create_default_context())
     else:
         smtp = smtplib.SMTP(cfg["smtp_host"], port, timeout=TIMEOUT)
-        smtp.starttls()
+        smtp.starttls(context=ssl.create_default_context())
     try:
         smtp.login(cfg["user"], cfg["password"])
         smtp.sendmail(cfg["user"], cfg["to"], msg.as_string())
     finally:
         smtp.quit()
     return True, f"已发送给 {len(cfg['to'])} 个收件人"
+
+
+def report_copy(title, text):
+    """One independent email. No recipients or credentials in the repository or logs."""
+    to = os.environ.get("VIX_COPY_TO", "").strip()
+    if not to:
+        return False
+    try:
+        if to.count("@") != 1 or any(c.isspace() or c in ",;<>" for c in to):
+            raise ValueError("invalid recipient")
+        cfg = dict(smtp_host=os.environ["VIX_COPY_HOST"],
+                   smtp_port=os.environ.get("VIX_COPY_PORT") or 465,
+                   user=os.environ["VIX_COPY_USER"], password=os.environ["VIX_COPY_PASS"],
+                   to=[to])
+        if not all((cfg["smtp_host"], cfg["user"], cfg["password"])):
+            raise ValueError("missing mail settings")
+        _send_email(cfg, title, "", text)
+        log.info("行情邮件副本已交给发信服务器")
+        return True
+    except Exception as exc:
+        log.warning("邮件副本未确认，主渠道不重发 (%s)", type(exc).__name__)
+        return False
