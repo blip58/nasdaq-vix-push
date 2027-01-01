@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       test_push:
-        description: "发送一条测试消息(忽略阈值,用于验证推送渠道)"
+        description: "发送一条真实收盘观察测试，不模拟突破，不发邮件副本"
         type: boolean
         default: false
 
@@ -48,12 +48,13 @@ jobs:
           VIX_COPY_TO: ${{ secrets.VIX_COPY_TO }}
         run: |
           if [ "${{ inputs.test_push }}" = "true" ]; then
-            python main.py test --force
+            python main.py test --timing
           else
             python main.py run
           fi
 
       - name: Persist state
+        if: ${{ inputs.test_push != true }}
         run: |
           git config user.name "glm5.3"
           git config user.email "glm5.3@users.noreply.github.com"

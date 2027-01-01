@@ -331,6 +331,28 @@ def cmd_status(cfg, args):
 
 
 def cmd_test(cfg, args):
+    if getattr(args, "timing", False):
+        # Explicit manual test only. Never invoke the copy channel or write alert state.
+        now = now_bj()
+        try:
+            bars = close_signal.read_bars(close_signal.completed_day(now))
+            title, body = close_signal.describe(bars)
+        except Exception as exc:
+            log.warning("测试时收盘数据不可用 (%s)", type(exc).__name__)
+            title = "纳指做多观察 | 暂无结论"
+            body = "本次未取到完整的收盘数据，不生成交易信号。"
+        quotes = fetcher.fetch_all([s for s, _ in cfg["symbols"]], tuple(cfg["sources"]))
+        parts = ["**仅测试微信通道，不代表 VIX 突破。**", body]
+        if any(quotes.get(s) for s in cfg["drawdown_symbols"]):
+            parts += ["**最近行情 · 距 52 周高点**", *analyzer.drawdown_lines(quotes, cfg)]
+        parts.append("原盘中风险提醒保持不变，本条不影响去重。")
+        md = "\n\n".join(parts)
+        log.info("测试预览标题 %s", title)
+        test_cfg = {**cfg, "push": {"serverchan": cfg["push"].get("serverchan", {})}}
+        ok = deliver(test_cfg, "【测试】" + title, md, analyzer.plain(md), args.dry)
+        if not ok:
+            raise SystemExit("未确认测试送达主渠道，请核查渠道状态")
+        return
     quotes = fetcher.fetch_all([s for s, _ in cfg["symbols"]], tuple(cfg["sources"]))
     if not quotes:
         log.error("行情抓取失败,请先运行 python main.py status 排查网络")
@@ -373,6 +395,7 @@ def main():
     sub.add_parser("status", help="查看当前行情(不推送)").set_defaults(fn=cmd_status)
 
     p = sub.add_parser("test", help="发送测试消息验证推送渠道")
+    p.add_argument("--timing", action="store_true", help="显示真实收盘模型状态，不模拟突破、不发邮件副本")
     p.add_argument("--force", action="store_true", help="按告警样式演示消息")
     p.add_argument("--dry", action="store_true", help="只打印,不真正发送")
     p.set_defaults(fn=cmd_test)

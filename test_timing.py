@@ -138,3 +138,21 @@ class MonitorTests(TestCase):
             with self.assertLogs("vix",level="WARNING") as result:
                 self.assertFalse(main.notifier.report_copy("title","payload"))
             self.assertNotIn("private-data",str(result.output))
+
+    def test_real_timing_demo_is_one_message_without_state_or_copy(self):
+        for channel in ("serverchan", "pushplus", "email"):
+            self.cfg["push"][channel]["enabled"] = True
+        with patch.object(close,"read_bars",return_value=series()), \
+                patch.object(main.fetcher,"fetch_all",return_value=self.quotes), \
+                patch.object(main,"deliver",return_value=True) as send, \
+                patch.object(main.notifier,"report_copy") as copy_report, \
+                patch.object(main,"save_state") as write:
+            main.cmd_test(self.cfg,type("Args",(),dict(timing=True,dry=False))())
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(main.notifier.enabled_channels(send.call_args.args[0]["push"]), ["serverchan"])
+            self.assertTrue(self.cfg["push"]["email"]["enabled"])
+            self.assertIn("【测试】",send.call_args.args[1])
+            self.assertIn("等待",send.call_args.args[1])
+            self.assertNotIn("已突破",send.call_args.args[1])
+            copy_report.assert_not_called()
+            write.assert_not_called()

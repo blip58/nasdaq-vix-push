@@ -13,6 +13,12 @@
 - 趋势为真或触发后五个交易日内，模型持有 QQQ，其余持有现金。信号日收盘确定状态，下一交易日开盘调整。若第 t 日触发，独立反弹窗口从 t+1 开盘到 t+6 开盘。趋势持有期间不重复加仓，不做空，不使用杠杆。
 - 没有把顶部猜测作为强制退出条件。信号不等同于底部，可能过早，也可能在下跌后才出现。
 
+## 手动测试
+
+本分支手动选择测试时，调用 `python main.py test --timing`，明确标注测试，行情不完整时显示暂无结论。原来的 `test --force` 命令仍可用。只看文字不发信可用 `python main.py test --timing --dry`。手动测试不保存状态、不触发副本。
+
+此收盘测试只通过 Server 酱发送一条微信，其他渠道的正式配置保持不变。
+
 ## 可选的独立邮件副本
 
 用环境变量或 GitHub Actions Secrets 设置 `VIX_COPY_HOST`、`VIX_COPY_PORT`（缺省 465）、`VIX_COPY_USER`、`VIX_COPY_PASS` 和单个 `VIX_COPY_TO`。副本使用独立的 SMTP 连接。没有收件地址时完全关闭。请勿将收件人、账号或授权码提交到公开仓库。若使用 GitHub Actions，需在实际运行的工作流中将这些 Secrets 映射到同名环境变量。新策略开关为仓库变量 `VIX_TIMING_ENABLED`。
